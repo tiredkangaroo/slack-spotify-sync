@@ -85,5 +85,28 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(slack.sets, 1)
 
 
+class ExpiryTests(unittest.TestCase):
+    def _cfg(self, expires):
+        with mock.patch.dict(os.environ, dict(ENV, SPOTIFY_REFRESH_TOKEN_EXPIRES=expires), clear=True):
+            return sync.Config()
+
+    def test_warns_when_close_to_expiry(self):
+        soon = (sync.datetime.date.today() + sync.datetime.timedelta(days=3)).isoformat()
+        with self.assertLogs(sync.log, "WARNING") as logs:
+            self._cfg(soon).warn_if_token_expiring()
+        self.assertIn("expires in 3 day", logs.output[0])
+
+    def test_quiet_when_far_from_expiry(self):
+        later = (sync.datetime.date.today() + sync.datetime.timedelta(days=100)).isoformat()
+        with mock.patch.object(sync.log, "warning") as warn:
+            self._cfg(later).warn_if_token_expiring()
+        warn.assert_not_called()
+
+    def test_bad_date_is_ignored(self):
+        with self.assertLogs(sync.log, "WARNING"):
+            cfg = self._cfg("next tuesday")
+        self.assertIsNone(cfg.refresh_token_expires)
+
+
 if __name__ == "__main__":
     unittest.main()

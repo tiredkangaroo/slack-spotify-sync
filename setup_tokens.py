@@ -6,8 +6,15 @@ One-time Spotify authorisation. Run it on a machine with a browser:
 
 It opens Spotify's consent page, catches the redirect on
 http://127.0.0.1:8327/callback/spotify (this must be listed as a Redirect URI
-in your Spotify app's settings) and prints the refresh token to put in
-SPOTIFY_REFRESH_TOKEN.
+in your Spotify app's settings) and prints, on stdout:
+
+    SPOTIFY_REFRESH_TOKEN=...
+    SPOTIFY_REFRESH_TOKEN_EXPIRES=YYYY-MM-DD
+
+Put those in the app's environment yourself. Spotify expires refresh tokens
+6 months after you authorise (refreshing does not extend it), so run this
+again before that date. Everything else the script says goes to stderr, so
+`python3 setup_tokens.py > tokens.env` captures only the two lines.
 
 The Slack token is the "User OAuth Token" (xoxp-...) from
 https://api.slack.com/apps -> your app -> OAuth & Permissions, with the user
@@ -15,6 +22,7 @@ scopes users.profile:read and users.profile:write.
 """
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import secrets
@@ -66,7 +74,7 @@ def main() -> None:
         "scope": SCOPES,
         "state": state,
     })
-    print(f"Open this URL if your browser doesn't open by itself:\n  {url}\n")
+    print(f"Open this URL if your browser doesn't open by itself:\n  {url}\n", file=sys.stderr)
     webbrowser.open(url)
 
     server = HTTPServer((HOST, PORT), Handler)
@@ -94,8 +102,11 @@ def main() -> None:
     with urllib.request.urlopen(req, timeout=10) as resp:
         data = json.loads(resp.read())
 
-    print("Spotify authorised. Put this in SPOTIFY_REFRESH_TOKEN:\n")
-    print(data["refresh_token"])
+    # Spotify says 6 months; give a few days of margin.
+    expires = datetime.date.today() + datetime.timedelta(days=180)
+    print("Spotify authorised.", file=sys.stderr)
+    print(f"SPOTIFY_REFRESH_TOKEN={data['refresh_token']}")
+    print(f"SPOTIFY_REFRESH_TOKEN_EXPIRES={expires.isoformat()}")
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ Uses only the Python standard library.
 """
 from __future__ import annotations
 
+import datetime
 import html
 import json
 import logging
@@ -21,7 +22,6 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from pathlib import Path
 
 SPOTIFY_TOKEN_URL = "https://accounts.spotify.com/api/token"
 SPOTIFY_PLAYING_URL = "https://api.spotify.com/v1/me/player/currently-playing"
@@ -47,48 +47,35 @@ class Config:
             )
             if not os.environ.get(name)
         ]
-        state_file = os.environ.get("STATE_FILE")
-        self.state_file = Path(state_file) if state_file else None
-
-        # A refresh token saved by an earlier run (Spotify may rotate it)
-        # takes precedence over the one from the environment.
-        saved = self._load_state().get("spotify_refresh_token")
-        if saved and "SPOTIFY_REFRESH_TOKEN" in missing:
-            missing.remove("SPOTIFY_REFRESH_TOKEN")
         if missing:
             sys.exit(f"Missing environment variables: {', '.join(missing)}")
 
         self.spotify_client_id = os.environ["SPOTIFY_CLIENT_ID"]
         self.spotify_client_secret = os.environ["SPOTIFY_CLIENT_SECRET"]
-        self.spotify_refresh_token = saved or os.environ["SPOTIFY_REFRESH_TOKEN"]
+        self.spotify_refresh_token = os.environ["SPOTIFY_REFRESH_TOKEN"]
         self.slack_token = os.environ["SLACK_TOKEN"]
         self.poll_interval = float(os.environ.get("POLL_INTERVAL", "15"))
         self.status_emoji = os.environ.get("STATUS_EMOJI", ":sm_music:")
 
-    def _load_state(self) -> dict:
-        if not self.state_file or not self.state_file.exists():
-            return {}
-        try:
-            return json.loads(self.state_file.read_text())
-        except (OSError, ValueError) as exc:
-            log.warning("Could not read state file %s: %s", self.state_file, exc)
-            return {}
+        # Spotify refresh tokens die 6 months after authorisation, and
+        # refreshing does not extend that. setup_tokens.py prints this date.
+        expires = os.environ.get("SPOTIFY_REFRESH_TOKEN_EXPIRES")
+        self.refresh_token_expires: datetime.date | None = None
+        if expires:
+            try:
+                self.refresh_token_expires = datetime.date.fromisoformat(expires)
+            except ValueError:
+                log.warning("Ignoring SPOTIFY_REFRESH_TOKEN_EXPIRES=%r (want YYYY-MM-DD).", expires)
 
-    def save_refresh_token(self, token: str) -> None:
-        self.spotify_refresh_token = token
-        if not self.state_file:
-            log.warning(
-                "Spotify rotated the refresh token but STATE_FILE is not set; "
-                "the new token is kept in memory only."
-            )
+    def warn_if_token_expiring(self) -> None:
+        if not self.refresh_token_expires:
             return
-        try:
-            tmp = self.state_file.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"spotify_refresh_token": token}))
-            tmp.chmod(0o600)
-            tmp.replace(self.state_file)
-        except OSError as exc:
-            log.warning("Could not write state file %s: %s", self.state_file, exc)
+        days = (self.refresh_token_expires - datetime.date.today()).days
+        if days <= 14:
+            log.warning(
+                "Spotify refresh token expires in %d day(s) (%s). Run setup_tokens.py "
+                "and update SPOTIFY_REFRESH_TOKEN.", days, self.refresh_token_expires,
+            )
 
 
 # ── HTTP ─────────────────────────────────────────────────────────────────────
@@ -146,8 +133,9 @@ class Spotify:
         self.expires_at = time.time() + int(data.get("expires_in", 3600)) - 60
         new_refresh = data.get("refresh_token")
         if new_refresh and new_refresh != self.cfg.spotify_refresh_token:
+            # Kept in memory only; the one in the environment stays valid.
             log.info("Spotify rotated the refresh token.")
-            self.cfg.save_refresh_token(new_refresh)
+            self.cfg.spotify_refresh_token = new_refresh
         log.info("Spotify access token refreshed.")
 
     def _token(self) -> str:
@@ -260,15 +248,20 @@ class Syncer:
     def run(self) -> None:
         log.info("slack-spotify-sync starting (poll every %ss).", self.cfg.poll_interval)
         failures = 0
+        next_expiry_check = 0.0
         while True:
+            if time.time() >= next_expiry_check:
+                self.cfg.warn_if_token_expiring()
+                next_expiry_check = time.time() + 6 * 3600
             delay = self.cfg.poll_interval
             try:
                 self.tick()
                 failures = 0
             except SpotifyAuthRevoked as exc:
                 log.error(
-                    "Spotify refused the refresh token (%s). Run setup_tokens.py "
-                    "to authorise again and update SPOTIFY_REFRESH_TOKEN.", exc,
+                    "Spotify refused the refresh token (%s). Refresh tokens expire "
+                    "6 months after authorisation: run setup_tokens.py and update "
+                    "SPOTIFY_REFRESH_TOKEN.", exc,
                 )
                 sys.exit(2)
             except HTTPError as exc:

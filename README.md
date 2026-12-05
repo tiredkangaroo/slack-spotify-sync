@@ -12,7 +12,7 @@ stops. A status you set yourself (any other emoji) is never touched.
 | `SPOTIFY_CLIENT_SECRET` | yes | Spotify app client secret |
 | `SPOTIFY_REFRESH_TOKEN` | yes | From `setup_tokens.py` |
 | `SLACK_TOKEN` | yes | Slack User OAuth Token (`xoxp-…`) with `users.profile:read` and `users.profile:write` |
-| `STATE_FILE` | no | Path where a rotated Spotify refresh token is saved (e.g. `/data/state.json` on a volume) |
+| `SPOTIFY_REFRESH_TOKEN_EXPIRES` | no | `YYYY-MM-DD` from `setup_tokens.py`; the app warns 14 days ahead |
 | `POLL_INTERVAL` | no | Seconds between polls, default `15` |
 | `STATUS_EMOJI` | no | Default `:sm_music:`; also marks a status as owned by the sync |
 | `LOG_LEVEL` | no | Default `INFO` |
@@ -26,8 +26,13 @@ Redirect URI. Then:
 source .env && python3 setup_tokens.py
 ```
 
-If the container exits with `Spotify refused the refresh token`, the token was
-revoked: run this again and update the secret.
+It prints `SPOTIFY_REFRESH_TOKEN=…` and `SPOTIFY_REFRESH_TOKEN_EXPIRES=…` on
+stdout; put them in the app's environment.
+
+Spotify refresh tokens [expire 6 months after authorisation](https://developer.spotify.com/blog/2026-06-18-refresh-token-expiration),
+and refreshing doesn't extend them. When one expires the container logs
+`Spotify refused the refresh token` and exits; run the script again and
+update the environment.
 
 ## Running
 
