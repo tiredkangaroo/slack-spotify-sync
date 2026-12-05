@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+tokens.json
+state.json
+*.tmp
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
